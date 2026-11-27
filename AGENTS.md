@@ -28,3 +28,8 @@ use the editor.
   own key and store it in Secrets.
 - **Secrets.** Lovable manages them. Do not put secret values in the repo.
 <!-- LOVABLE:END -->
+
+## Application architecture
+- Keep demo state in a shared React provider backed by a typed in-memory service; this makes cross-page updates consistent and allows replacing the service with a REST adapter.
+- Keep financial and inventory calculations in pure domain functions with tests; this prevents UI-specific calculations from drifting.
+- Use top-level TanStack content routes within the root application shell; this preserves direct links and shared navigation.
