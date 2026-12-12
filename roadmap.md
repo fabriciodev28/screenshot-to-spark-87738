@@ -1,5 +1,5 @@
-# Print Up Manager
-- [ ] Criar identidade visual e navegação pelas cinco páginas.
-- [ ] Implementar serviços demonstrativos, indicadores, gráficos e filtros.
-- [ ] Implementar formulários de vendas, financeiro e estoque com histórico.
-- [ ] Implementar configurações e verificar os fluxos em desktop e celular.
+# Print Up Manager — integração REST
+- [ ] Substituir o serviço demonstrativo por adaptador REST tipado e consultas TanStack Query.
+- [ ] Conectar filtros, indicadores, histórico, formulários, exclusões e configurações.
+- [ ] Testar contratos HTTP, invalidação e fluxos de interface.
+- [ ] Confirmar o endereço e validar os fluxos contra a API real (aguardando URL do usuário).
