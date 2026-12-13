@@ -1,0 +1,685 @@
+From a43abccd06bb5524809fa249d74678cedff5a8b9 Mon Sep 17 00:00:00 2001
+From: Print Up <dev@printup.local>
+Date: Sat, 12 Dec 2026 15:26:25 +0000
+Subject: [PATCH] feat: integra o front com a Print Up API
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+- api.ts: cliente HTTP tipado (VITE_API_URL), erros em português
+- store.tsx: dados via TanStack Query; ações gravam na API e recarregam
+- forms/records/settings/shell: trocam update() em memória por chamadas à API
+- status de conexão e aviso de erro com 'Tentar novamente'
+- testes: cliente, store (otimista/rollback) e telas contra API falsa
+---
+ .env.example                          |   3 +
+ README.md                             |  13 ++++
+ src/components/manager/forms.tsx      |  32 ++++----
+ src/components/manager/pages.test.tsx |  69 +++++++++++++++++
+ src/components/manager/records.tsx    |   6 +-
+ src/components/manager/settings.tsx   |   6 +-
+ src/components/manager/shell.tsx      |   6 +-
+ src/components/manager/store.test.tsx | 104 ++++++++++++++++++++++++++
+ src/components/manager/store.tsx      |  77 +++++++++++++++++--
+ src/env.d.ts                          |   4 +
+ src/lib/manager/api.test.ts           |  69 +++++++++++++++++
+ src/lib/manager/api.ts                |  59 +++++++++++++++
+ src/test/fake-api.ts                  |  44 +++++++++++
+ src/test/setup.ts                     |   7 ++
+ 14 files changed, 466 insertions(+), 33 deletions(-)
+ create mode 100644 .env.example
+ create mode 100644 src/components/manager/pages.test.tsx
+ create mode 100644 src/components/manager/store.test.tsx
+ create mode 100644 src/env.d.ts
+ create mode 100644 src/lib/manager/api.test.ts
+ create mode 100644 src/lib/manager/api.ts
+ create mode 100644 src/test/fake-api.ts
+
+diff --git a/.env.example b/.env.example
+new file mode 100644
+index 0000000..7a9596a
+--- /dev/null
++++ b/.env.example
+@@ -0,0 +1,3 @@
++# URL da Print Up API (veja o projeto print-up-api). Sem barra no final.
++# Em produção, aponte para o domínio público da API e inclua o domínio deste front no CORS_ORIGIN dela.
++VITE_API_URL=http://localhost:3333
+diff --git a/README.md b/README.md
+index 0b71f37..5aba3b6 100644
+--- a/README.md
++++ b/README.md
+@@ -22,3 +22,16 @@ cd <repository-name>
+ npm i
+ npm run dev
+ ```
++
++## Backend (Print Up API)
++
++Os dados (vendas, financeiro, estoque e configurações) vêm da **Print Up API** (projeto `print-up-api`), não mais de dados em memória.
++
++```sh
++cp .env.example .env   # ajuste VITE_API_URL se a API não estiver em http://localhost:3333
++npm run dev
++```
++
++- A API precisa estar no ar e permitir a origem deste front no `CORS_ORIGIN` dela.
++- Os dados são carregados uma vez e recarregados após cada gravação; se a API estiver fora do ar, o app mostra um aviso com o botão "Tentar novamente".
++- O mês selecionado ao abrir é o mês atual.
+diff --git a/src/components/manager/forms.tsx b/src/components/manager/forms.tsx
+index 7000fbe..d2f701f 100644
+--- a/src/components/manager/forms.tsx
++++ b/src/components/manager/forms.tsx
+@@ -1,7 +1,7 @@
+ import { useState, type FormEvent } from 'react';
+ import { Dialog, DialogContent, DialogTitle, DialogDescription } from '@/components/ui/dialog';
+ import { Button } from '@/components/ui/button';
+-import { payments, expenseCategories, stockWeight, type Payment, type StockMovement } from '@/lib/manager/domain';
++import { payments, expenseCategories, type Payment, type StockMovement } from '@/lib/manager/domain';
+ import { useManager } from './store';
+ import { toast } from 'sonner';
+ export type FormKind = 'transaction' | 'sale' | 'filament' | 'purchase' | 'consume' | 'adjust';
+@@ -10,37 +10,35 @@ export function EntryDialog({ kind, close, filamentId }: { kind: FormKind | null
+   return <Dialog open={kind !== null} onOpenChange={open => { if (!open) close(); }}><DialogContent>{kind && <EntryForm key={`${kind}-${filamentId ?? ''}`} kind={kind} close={close} {...(filamentId ? { filamentId } : {})} />}</DialogContent></Dialog>;
+ }
+ function EntryForm({ kind, close, filamentId }: { kind: FormKind; close: () => void; filamentId?: string }) {
+-  const { data, update, period } = useManager();
++  const { data, actions, period } = useManager();
+   const [type, setType] = useState('expense');
+-  const [error, setError] = useState('');
++  const [error, setError] = useState(''); const [saving, setSaving] = useState(false);
+   const stock = ['purchase', 'consume', 'adjust'].includes(kind);
+   const field = (label: string, name: string, inputType = 'text', options?: string[], full = false, defaultValue = '') => <label className={`form-field ${full ? 'full' : ''}`} key={name}>{label}{options ? <select className="field-input" name={name} defaultValue={defaultValue || options[0]}>{options.map(o => <option key={o}>{o}</option>)}</select> : inputType === 'textarea' ? <textarea className="field-input" name={name} required={kind === 'adjust'} /> : <input className="field-input" name={name} type={inputType} defaultValue={defaultValue} required={name !== 'notes'} {...(inputType === 'number' ? { min: kind === 'adjust' || name === 'minimum' || name === 'weight' ? 0 : 0.01, step: '0.01' } : {})} />}</label>;
+-  function submit(e: FormEvent<HTMLFormElement>) {
+-    e.preventDefault(); setError(''); const f = new FormData(e.currentTarget);
++  async function submit(e: FormEvent<HTMLFormElement>) {
++    e.preventDefault(); if (saving) return; setError(''); const f = new FormData(e.currentTarget);
+     const str = (key: string) => String(f.get(key) ?? '').trim();
+     const num = (key: string) => Number(f.get(key));
+-    const id = crypto.randomUUID();
+     const date = str('date');
+     const payment = str('payment') as Payment;
+     const notes = str('notes');
++    setSaving(true);
+     try {
+       if (stock) {
+-        const selected = data.filaments.find(item => item.id === str('filamentId'));
+-        if (!selected) throw new Error('Selecione um filamento.');
+-        const moveType = kind as StockMovement['type'];
+-        const quantity = num('quantity');
+-        const next = stockWeight(selected.weight, moveType, quantity, notes);
+-        const cost = kind === 'purchase' ? num('value') : 0;
+-        update(d => ({ ...d, filaments: d.filaments.map(item => item.id === selected.id ? { ...item, weight: next } : item), movements: [{ id, filamentId: selected.id, type: moveType, quantity, notes, date, cost, previousWeight: selected.weight, resultingWeight: next }, ...d.movements] }));
++        const filamentId = str('filamentId');
++        if (!filamentId) throw new Error('Selecione um filamento.');
++        // As regras de estoque (consumo acima do saldo, ajuste sem justificativa...) são validadas pela API, que devolve a mensagem.
++        await actions.addMovement({ filamentId, type: kind as StockMovement['type'], quantity: num('quantity'), date, notes, ...(kind === 'purchase' ? { cost: num('value') } : {}) });
+       } else if (kind === 'sale') {
+-        update(d => ({ ...d, sales: [{ id, product: str('product'), value: num('value'), date, payment, notes }, ...d.sales] }));
++        await actions.addSale({ product: str('product'), value: num('value'), date, payment, notes });
+       } else if (kind === 'transaction') {
+-        update(d => ({ ...d, transactions: [{ id, description: str('description'), value: num('value'), category: str('category'), type: type as 'income' | 'expense', date, payment, notes }, ...d.transactions] }));
++        await actions.addTransaction({ description: str('description'), value: num('value'), category: str('category'), type: type as 'income' | 'expense', date, payment, notes });
+       } else {
+-        update(d => ({ ...d, filaments: [...d.filaments, { id, name: str('name'), brand: str('brand'), material: str('material'), color: str('color'), weight: num('weight'), minimum: num('minimum'), cost: num('cost') }] }));
++        await actions.addFilament({ name: str('name'), brand: str('brand'), material: str('material'), color: str('color'), weight: num('weight'), minimum: num('minimum'), cost: num('cost') });
+       }
+       toast.success('Registro salvo com sucesso.'); close();
+     } catch (err) { setError(err instanceof Error ? err.message : 'Não foi possível salvar.'); }
++    finally { setSaving(false); }
+   }
+   return <><DialogTitle>{titles[kind]}</DialogTitle><DialogDescription>Preencha os dados do registro.</DialogDescription><form onSubmit={submit}><div className="form-grid">
+     {kind === 'transaction' && <><label className="form-field full">Tipo<select className="field-input" value={type} onChange={e => setType(e.target.value)}><option value="expense">Despesa</option><option value="income">Entrada</option></select></label>{field('Descrição', 'description', 'text', undefined, true)}{field('Categoria', 'category', 'text', type === 'expense' ? expenseCategories : ['Vendas', 'Outros recebimentos'])}</>}
+@@ -48,5 +46,5 @@ function EntryForm({ kind, close, filamentId }: { kind: FormKind; close: () => v
+     {(kind === 'sale' || kind === 'transaction') && <>{field('Valor (R$)', 'value', 'number')}{field('Data', 'date', 'date', undefined, false, `${period}-27`)}{field('Forma de pagamento', 'payment', 'text', payments)}{field('Observações', 'notes', 'textarea', undefined, true)}</>}
+     {kind === 'filament' && <>{field('Nome', 'name')}{field('Marca', 'brand')}{field('Material', 'material', 'text', ['PLA', 'PLA+', 'PETG', 'ABS', 'TPU', 'Resina', 'Outros'])}{field('Cor', 'color')}{field('Peso atual (g)', 'weight', 'number')}{field('Peso mínimo para alerta (g)', 'minimum', 'number', undefined, false, '300')}{field('Custo por quilograma (R$)', 'cost', 'number')}</>}
+     {stock && <><label className="form-field full">Filamento<select className="field-input" name="filamentId" defaultValue={filamentId || data.filaments[0]?.id}>{data.filaments.map(item => <option key={item.id} value={item.id}>{item.name} · {item.weight} g</option>)}</select></label>{field(kind === 'adjust' ? 'Novo peso disponível (g)' : 'Quantidade (g)', 'quantity', 'number')}{kind === 'purchase' && field('Valor total pago (R$)', 'value', 'number')}{field('Data', 'date', 'date', undefined, false, `${period}-27`)}{field(kind === 'adjust' ? 'Justificativa' : kind === 'consume' ? 'Descrição da utilização' : 'Observações', 'notes', 'textarea', undefined, true)}</>}
+-  </div>{error && <p role="alert" className="form-error">{error}</p>}<div className="form-actions"><Button variant="outline" type="button" onClick={close}>Cancelar</Button><Button type="submit">Salvar registro</Button></div></form></>;
++  </div>{error && <p role="alert" className="form-error">{error}</p>}<div className="form-actions"><Button variant="outline" type="button" onClick={close}>Cancelar</Button><Button type="submit" disabled={saving}>{saving ? 'Salvando...' : 'Salvar registro'}</Button></div></form></>;
+ }
+diff --git a/src/components/manager/pages.test.tsx b/src/components/manager/pages.test.tsx
+new file mode 100644
+index 0000000..c0f7e90
+--- /dev/null
++++ b/src/components/manager/pages.test.tsx
+@@ -0,0 +1,69 @@
++import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
++import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
++import type { ReactNode } from 'react';
++import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
++import { fakeServer } from '@/test/fake-api';
++import { InventoryPage } from './inventory';
++import { RecordsPage } from './records';
++import { SettingsPage } from './settings';
++import { ManagerProvider } from './store';
++
++const app = (ui: ReactNode) =>
++  render(
++    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
++      <ManagerProvider>{ui}</ManagerProvider>
++    </QueryClientProvider>,
++  );
++
++let server: ReturnType<typeof fakeServer>;
++beforeEach(() => { server = fakeServer(); });
++afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
++
++describe('telas ligadas à API (formulários reais)', () => {
++  it('Vendas: registra pela tela, envia à API e a venda aparece; excluir remove', async () => {
++    app(<RecordsPage mode="sales" />);
++    fireEvent.click(await screen.findByRole('button', { name: /registrar venda/i }));
++    fireEvent.change(await screen.findByLabelText('Nome do produto'), { target: { value: 'Teste UI' } });
++    fireEvent.change(screen.getByLabelText('Valor (R$)'), { target: { value: '123.45' } });
++    fireEvent.click(screen.getByRole('button', { name: /salvar registro/i }));
++
++    expect(await screen.findByText('Teste UI')).toBeInTheDocument();
++    expect(server.sales).toHaveLength(1);
++    expect(server.sales[0]).toMatchObject({ product: 'Teste UI', value: 123.45, payment: 'Pix', notes: '' });
++
++    fireEvent.click(screen.getByRole('button', { name: 'Excluir Teste UI' }));
++    fireEvent.click(await screen.findByRole('button', { name: 'Excluir registro' }));
++    await waitFor(() => expect(screen.queryByText('Teste UI')).not.toBeInTheDocument());
++    expect(server.sales).toHaveLength(0);
++  });
++
++  it('Estoque: mostra no formulário o erro vindo da API e, com valor válido, fecha e baixa o saldo', async () => {
++    app(<InventoryPage />);
++    const card = (await screen.findByText('PLA Preto')).closest('article')!;
++
++    fireEvent.click(within(card).getByRole('button', { name: /consumo/i }));
++    fireEvent.change(await screen.findByLabelText('Quantidade (g)'), { target: { value: '99999' } });
++    fireEvent.click(screen.getByRole('button', { name: /salvar registro/i }));
++    expect((await screen.findByRole('alert')).textContent).toBe('O consumo não pode exceder o estoque disponível.');
++    expect(server.filaments[0]!.weight).toBe(1000);
++
++    fireEvent.change(screen.getByLabelText('Quantidade (g)'), { target: { value: '250' } });
++    fireEvent.click(screen.getByRole('button', { name: /salvar registro/i }));
++    await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
++    expect(server.filaments[0]!.weight).toBe(750);
++    expect(await within(card).findByText('750')).toBeInTheDocument();
++  });
++
++  it('Configurações: os campos já abrem com os valores da API e salvar envia o PATCH', async () => {
++    server.settings.name = 'Minha Loja 3D';
++    app(<SettingsPage />);
++    await waitFor(() => expect((screen.getByLabelText('Nome da loja') as HTMLInputElement).value).toBe('Minha Loja 3D'));
++
++    fireEvent.change(screen.getByLabelText('Cidade'), { target: { value: 'Horizonte' } });
++    fireEvent.click(screen.getByRole('button', { name: /salvar configurações/i }));
++    await waitFor(() => expect(server.settings.city).toBe('Horizonte'));
++
++    fireEvent.click(screen.getByRole('button', { name: /claro/i }));
++    await waitFor(() => expect(server.settings.theme).toBe('light'));
++  });
++});
+diff --git a/src/components/manager/records.tsx b/src/components/manager/records.tsx
+index bfb5d3f..ea04e23 100644
+--- a/src/components/manager/records.tsx
++++ b/src/components/manager/records.tsx
+@@ -8,13 +8,13 @@ import { Metric, PageHeading, PeriodSelect, PaymentBadge, exportCsv } from './sh
+ import { Dialog, DialogContent, DialogTitle, DialogDescription } from '@/components/ui/dialog';
+ import { toast } from 'sonner';
+ export function RecordsPage({ mode }: { mode: 'sales' | 'finance' }) {
+- const { data, update, period } = useManager(); const [open, setOpen] = useState(false); const [search,setSearch] = useState(''); const [filter,setFilter]=useState('all');const [type,setType]=useState('all');const [remove,setRemove]=useState<string|null>(null);
++ const { data, actions, period } = useManager(); const [open, setOpen] = useState(false); const [search,setSearch] = useState(''); const [filter,setFilter]=useState('all');const [type,setType]=useState('all');const [remove,setRemove]=useState<string|null>(null);
+  const sales = mode==='sales'; const sum=totals(data,period);
+  const rows = (sales ? data.sales.map(s=>({ id:s.id,description:s.product,value:s.value,date:s.date,payment:s.payment,category:'Vendas',type:'income',notes:s.notes })) : data.transactions).filter(t=>inPeriod(t.date,period)&&t.description.toLowerCase().includes(search.toLowerCase())&&(filter==='all'||(sales?t.payment:t.category)===filter)&&(type==='all'||t.type===type)).sort((a,b)=>b.date.localeCompare(a.date));
+- function doRemove() { update(d=>sales?{...d,sales:d.sales.filter(s=>s.id!==remove)}:{...d,transactions:d.transactions.filter(t=>t.id!==remove)});setRemove(null);toast.success('Registro excluído.'); }
++ async function doRemove() { const id=remove; if(!id) return; setRemove(null); try { await (sales?actions.removeSale(id):actions.removeTransaction(id)); toast.success('Registro excluído.'); } catch(err) { toast.error(err instanceof Error?err.message:'Não foi possível excluir o registro.'); } }
+  return <><PageHeading title={sales?'Vendas':'Controle financeiro'} description={sales?'Cada impressão, uma nova conquista. Acompanhe suas vendas.':'Organize suas entradas, despesas e resultados em um só lugar.'}><PeriodSelect/><Button onClick={()=>setOpen(true)}><Plus/>{sales?'Registrar venda':'Nova movimentação'}</Button></PageHeading><div className={`metrics ${sales?'!grid-cols-1 sm:!grid-cols-3':''}`}>
+  {sales?<><Metric title="Total vendido no mês" value={money(sum.sold)} note="Vendas registradas no período" icon={ShoppingBag} tone="green"/><Metric title="Quantidade de vendas" value={number(sum.count)} note="Produtos e encomendas vendidos" icon={Receipt}/><Metric title="Valor médio das vendas" value={money(sum.average)} note="Total vendido ÷ quantidade de vendas" icon={TrendingUp}/></>:<><Metric title="Total de entradas" value={money(sum.income)} note="Recebimentos no período" icon={ArrowDownLeft} tone="green"/><Metric title="Total de despesas" value={money(sum.expense)} note="Pagamentos no período" icon={ArrowUpRight} tone="red"/><Metric title="Resultado financeiro" value={money(sum.result)} note="Entradas menos despesas" icon={TrendingUp}/><Metric title="Movimentações" value={number(data.transactions.filter(t=>inPeriod(t.date,period)).length)} note="Registros no período" icon={Receipt}/></>}
+  </div><div className="filters"><div className="search-field"><Search/><input className="field-input" aria-label="Buscar registros" placeholder={sales?'Buscar produto...':'Buscar movimentação...'} value={search} onChange={e=>setSearch(e.target.value)}/></div><select className="field-input" aria-label={sales?'Forma de pagamento':'Categoria'} value={filter} onChange={e=>setFilter(e.target.value)}><option value="all">{sales?'Todos os pagamentos':'Todas as categorias'}</option>{(sales?payments:[...new Set([...expenseCategories,'Vendas','Outros recebimentos'])]).map(f=><option key={f}>{f}</option>)}</select>{!sales&&<select className="field-input" aria-label="Tipo de movimentação" value={type} onChange={e=>setType(e.target.value)}><option value="all">Todos os tipos</option><option value="income">Entradas</option><option value="expense">Despesas</option></select>}<Button variant="outline" onClick={()=>{exportCsv(sales?'vendas':'financeiro',['Descrição','Valor (R$)','Data','Pagamento','Categoria','Tipo','Observações'],rows.map(t=>[t.description,t.value.toFixed(2).replace('.',','),dateLabel(t.date),t.payment,t.category,t.type==='income'?'Entrada':'Despesa',t.notes]));toast.success('Relatório exportado.');}}><Download/>Exportar</Button></div>
+  <section className="panel"><div className="panel-heading pb-4"><h2>{sales?'Histórico de vendas':'Movimentações financeiras'}</h2><span className="text-xs text-muted-foreground">{rows.length} registros</span></div><div className="table-wrap"><table><thead><tr><th>{sales?'Produto':'Descrição'}</th><th>Data</th>{!sales&&<><th>Categoria</th><th>Tipo</th></>}<th>Pagamento</th><th>Valor</th><th/></tr></thead><tbody>{rows.map(t=><tr key={t.id}><td><span title={t.notes || t.description}>{t.description}</span></td><td className="text-muted-foreground">{dateLabel(t.date)}</td>{!sales&&<><td>{t.category}</td><td><span className={`badge ${t.type}`}>{t.type==='income'?'Entrada':'Despesa'}</span></td></>}<td><PaymentBadge payment={t.payment}/></td><td className={sales?'font-semibold':t.type==='income'?'positive':'negative'}>{money(t.value)}</td><td><Button variant="ghost" size="icon" aria-label={`Excluir ${t.description}`} title="Excluir registro" onClick={()=>setRemove(t.id)}><Trash2 className="text-muted-foreground"/></Button></td></tr>)}</tbody></table>{!rows.length&&<div className="empty">Nenhum registro encontrado para estes filtros.</div>}</div></section>
+- <EntryDialog kind={open?(sales?'sale':'transaction'):null} close={()=>setOpen(false)}/><Dialog open={remove!==null} onOpenChange={o=>{if(!o)setRemove(null);}}><DialogContent><DialogTitle>Excluir registro?</DialogTitle><DialogDescription>Essa ação remove o registro dos dados demonstrativos e atualiza os indicadores.</DialogDescription><div className="form-actions"><Button variant="outline" onClick={()=>setRemove(null)}>Cancelar</Button><Button variant="destructive" onClick={doRemove}>Excluir registro</Button></div></DialogContent></Dialog></>;
++ <EntryDialog kind={open?(sales?'sale':'transaction'):null} close={()=>setOpen(false)}/><Dialog open={remove!==null} onOpenChange={o=>{if(!o)setRemove(null);}}><DialogContent><DialogTitle>Excluir registro?</DialogTitle><DialogDescription>Essa ação remove o registro e atualiza os indicadores.</DialogDescription><div className="form-actions"><Button variant="outline" onClick={()=>setRemove(null)}>Cancelar</Button><Button variant="destructive" onClick={doRemove}>Excluir registro</Button></div></DialogContent></Dialog></>;
+ }
+diff --git a/src/components/manager/settings.tsx b/src/components/manager/settings.tsx
+index 47b5ab0..4b35b6f 100644
+--- a/src/components/manager/settings.tsx
++++ b/src/components/manager/settings.tsx
+@@ -6,7 +6,7 @@ import { useManager } from './store';
+ import { PageHeading } from './shared';
+ import { toast } from 'sonner';
+ export function SettingsPage() {
+- const { data,update }=useManager();
+- function submit(e:FormEvent<HTMLFormElement>) { e.preventDefault();const f=new FormData(e.currentTarget);update(d=>({...d,settings:{...d.settings,name:String(f.get('name')).trim(),email:String(f.get('email')).trim(),phone:String(f.get('phone')).trim(),city:String(f.get('city')).trim()}}));toast.success('Configurações salvas.'); }
+- return <><PageHeading title="Configurações" description="Seu espaço de trabalho, do seu jeito."/><form className="settings-form" onSubmit={submit}><section className="settings-section"><h2>Informações da loja</h2><div className="form-grid">{[{label:'Nome da loja',name:'name',value:data.settings.name,type:'text'},{label:'E-mail de contato',name:'email',value:data.settings.email,type:'email'},{label:'Telefone',name:'phone',value:data.settings.phone,type:'tel'},{label:'Cidade',name:'city',value:data.settings.city,type:'text'}].map(f=><label className="form-field" key={f.name}>{f.label}<input className="field-input" name={f.name} type={f.type} defaultValue={f.value} required={f.name==='name'} placeholder={f.name==='email'?'contato@su aloja.com.br'.replace(' ',''):f.name==='phone'?'(00) 00000-0000':f.name==='city'?'Sua cidade':''}/></label>)}</div></section><section className="settings-section"><h2>Aparência</h2><div className="setting-row"><div><strong className="text-xs">Tema da interface</strong><p>Preferência visual do espaço de trabalho</p></div><div className="flex gap-2"><Button type="button" variant={data.settings.theme==='dark'?'secondary':'outline'} onClick={()=>update(d=>({...d,settings:{...d.settings,theme:'dark'}}))}><Moon/>Escuro</Button><Button type="button" variant={data.settings.theme==='light'?'secondary':'outline'} onClick={()=>update(d=>({...d,settings:{...d.settings,theme:'light'}}))}><Sun/>Claro</Button></div></div></section><section className="settings-section"><h2>Configurações gerais</h2><div className="setting-row"><div><strong className="text-xs">Alertas de estoque baixo</strong><p>Exibir filamentos abaixo do peso mínimo no Dashboard</p></div><Switch aria-label="Alertas de estoque baixo" checked={data.settings.alerts} onCheckedChange={checked=>update(d=>({...d,settings:{...d.settings,alerts:checked}}))}/></div><div className="setting-row mt-6"><div><strong className="text-xs">Moeda e formato de data</strong><p>Real brasileiro (R$) · DD/MM/AAAA</p></div><span className="badge">Português (Brasil)</span></div></section><div className="form-actions"><Button type="submit"><Save/>Salvar configurações</Button></div></form></>;
++ const { data,actions }=useManager(); const fail=(err:unknown)=>{toast.error(err instanceof Error?err.message:'Não foi possível salvar as configurações.');};
++ async function submit(e:FormEvent<HTMLFormElement>) { e.preventDefault();const f=new FormData(e.currentTarget);try{await actions.saveSettings({name:String(f.get('name')).trim(),email:String(f.get('email')).trim(),phone:String(f.get('phone')).trim(),city:String(f.get('city')).trim()});toast.success('Configurações salvas.');}catch(err){fail(err);} }
++ return <><PageHeading title="Configurações" description="Seu espaço de trabalho, do seu jeito."/><form className="settings-form" key={[data.settings.name,data.settings.email,data.settings.phone,data.settings.city].join('|')} onSubmit={submit}><section className="settings-section"><h2>Informações da loja</h2><div className="form-grid">{[{label:'Nome da loja',name:'name',value:data.settings.name,type:'text'},{label:'E-mail de contato',name:'email',value:data.settings.email,type:'email'},{label:'Telefone',name:'phone',value:data.settings.phone,type:'tel'},{label:'Cidade',name:'city',value:data.settings.city,type:'text'}].map(f=><label className="form-field" key={f.name}>{f.label}<input className="field-input" name={f.name} type={f.type} defaultValue={f.value} required={f.name==='name'} placeholder={f.name==='email'?'contato@su aloja.com.br'.replace(' ',''):f.name==='phone'?'(00) 00000-0000':f.name==='city'?'Sua cidade':''}/></label>)}</div></section><section className="settings-section"><h2>Aparência</h2><div className="setting-row"><div><strong className="text-xs">Tema da interface</strong><p>Preferência visual do espaço de trabalho</p></div><div className="flex gap-2"><Button type="button" variant={data.settings.theme==='dark'?'secondary':'outline'} onClick={()=>{actions.saveSettings({theme:'dark'}).catch(fail);}}><Moon/>Escuro</Button><Button type="button" variant={data.settings.theme==='light'?'secondary':'outline'} onClick={()=>{actions.saveSettings({theme:'light'}).catch(fail);}}><Sun/>Claro</Button></div></div></section><section className="settings-section"><h2>Configurações gerais</h2><div className="setting-row"><div><strong className="text-xs">Alertas de estoque baixo</strong><p>Exibir filamentos abaixo do peso mínimo no Dashboard</p></div><Switch aria-label="Alertas de estoque baixo" checked={data.settings.alerts} onCheckedChange={checked=>{actions.saveSettings({alerts:checked}).catch(fail);}}/></div><div className="setting-row mt-6"><div><strong className="text-xs">Moeda e formato de data</strong><p>Real brasileiro (R$) · DD/MM/AAAA</p></div><span className="badge">Português (Brasil)</span></div></section><div className="form-actions"><Button type="submit"><Save/>Salvar configurações</Button></div></form></>;
+ }
+diff --git a/src/components/manager/shell.tsx b/src/components/manager/shell.tsx
+index ac927e5..3d040f4 100644
+--- a/src/components/manager/shell.tsx
++++ b/src/components/manager/shell.tsx
+@@ -1,13 +1,13 @@
+ import { Link, useRouterState } from '@tanstack/react-router';
+ import { useState, type ReactNode } from 'react';
+-import { LayoutDashboard, Wallet, ShoppingBag, Layers3, Settings, PanelLeftClose, PanelLeftOpen, Bell, ChevronDown, Box, ChevronRight, ShieldCheck, Menu } from 'lucide-react';
++import { LayoutDashboard, Wallet, ShoppingBag, Layers3, Settings, PanelLeftClose, PanelLeftOpen, Bell, ChevronDown, Box, ChevronRight, ShieldCheck, Menu, TriangleAlert } from 'lucide-react';
+ import { Button } from '@/components/ui/button';
+ import { useManager } from './store';
+ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
+ const nav = [{ to: '/', label: 'Dashboard', icon: LayoutDashboard }, { to: '/financeiro', label: 'Financeiro', icon: Wallet }, { to: '/vendas', label: 'Vendas', icon: ShoppingBag }, { to: '/estoque', label: 'Estoque de Filamentos', icon: Layers3 }, { to: '/configuracoes', label: 'Configurações', icon: Settings }] as const;
+ export function AppShell({ children }: { children: ReactNode }) {
+  const [collapsed, setCollapsed] = useState(false); const [mobileOpen, setMobileOpen] = useState(false);
+- const path = useRouterState({ select: s => s.location.pathname }); const { data } = useManager();
++ const path = useRouterState({ select: s => s.location.pathname }); const { data, loading, error, reload } = useManager();
+  const title = nav.find(n => n.to === path)?.label ?? 'Print Up Manager';
+- return <div className={`app ${collapsed ? 'collapsed' : ''} ${mobileOpen ? 'mobile-open' : ''} ${data.settings.theme === 'light' ? 'theme-light' : ''}`}><div className="mobile-shade" onClick={() => setMobileOpen(false)} /><aside className="sidebar"><Link to="/" className="brand" onClick={() => setMobileOpen(false)} aria-label="Print Up Manager"><svg className="brand-mark" viewBox="0 0 36 40" fill="none"><path d="M18 2 33 10v18l-15 9L3 28V10L18 2Z" stroke="currentColor" strokeWidth="2.7"/><path d="m3 10 15 9 15-9M18 19v18M10 14v-3l8-4 8 4v8l-8 5-8-5" stroke="currentColor" strokeWidth="2.7"/></svg><div className="brand-text"><div className="brand-name">Print <span>Up</span></div><div className="brand-sub">MANAGER</div></div></Link><div className="nav-label">PRINCIPAL</div><nav>{nav.map(item => <Link key={item.to} to={item.to} className={`nav-link ${path === item.to ? 'active' : ''}`} title={item.label} onClick={() => setMobileOpen(false)}><item.icon/><span>{item.label}</span></Link>)}</nav><div className="sidebar-bottom"><div className="workspace"><div className="workspace-icon"><Box size={17}/></div><div><strong>{data.settings.name}</strong><small>Seu espaço de trabalho</small></div><ChevronRight size={13} className="text-muted-foreground"/></div><div className="sidebar-footer"><ShieldCheck size={12}/> Gestão simples. Mais possibilidades.</div></div></aside><div className="main-shell"><header className="topbar"><div className="flex items-center gap-4"><Button variant="ghost" size="icon" aria-label="Recolher ou abrir menu" title="Recolher ou abrir menu" onClick={() => { if (window.innerWidth <= 800) setMobileOpen(!mobileOpen); else setCollapsed(!collapsed); }}>{mobileOpen ? <Menu/> : collapsed ? <PanelLeftOpen/> : <PanelLeftClose/>}</Button><span className="topbar-title">{title}</span></div><div className="topbar-right"><Button asChild variant="ghost" size="icon" title="Alertas de estoque" aria-label="Alertas de estoque"><Link to="/estoque"><Bell/></Link></Button><div className="topbar-divider"/><DropdownMenu><DropdownMenuTrigger asChild><Button variant="ghost" className="h-auto px-0 hover:bg-transparent"><div className="user"><div className="avatar">PU</div><div className="user-details text-left"><span className="text-xs font-semibold">Equipe Print Up</span><small>Administrador · demonstração</small></div><ChevronDown size={13}/></div></Button></DropdownMenuTrigger><DropdownMenuContent align="end"><DropdownMenuItem asChild><Link to="/configuracoes"><Settings size={14}/> Configurações da loja</Link></DropdownMenuItem></DropdownMenuContent></DropdownMenu></div></header><main className="content">{children}<footer className="footer"><span>© 2026 Print Up Manager. Feito para criar mais.</span><span className="status"><span className="dot"/> Ambiente de demonstração</span></footer></main></div></div>;
++ return <div className={`app ${collapsed ? 'collapsed' : ''} ${mobileOpen ? 'mobile-open' : ''} ${data.settings.theme === 'light' ? 'theme-light' : ''}`}><div className="mobile-shade" onClick={() => setMobileOpen(false)} /><aside className="sidebar"><Link to="/" className="brand" onClick={() => setMobileOpen(false)} aria-label="Print Up Manager"><svg className="brand-mark" viewBox="0 0 36 40" fill="none"><path d="M18 2 33 10v18l-15 9L3 28V10L18 2Z" stroke="currentColor" strokeWidth="2.7"/><path d="m3 10 15 9 15-9M18 19v18M10 14v-3l8-4 8 4v8l-8 5-8-5" stroke="currentColor" strokeWidth="2.7"/></svg><div className="brand-text"><div className="brand-name">Print <span>Up</span></div><div className="brand-sub">MANAGER</div></div></Link><div className="nav-label">PRINCIPAL</div><nav>{nav.map(item => <Link key={item.to} to={item.to} className={`nav-link ${path === item.to ? 'active' : ''}`} title={item.label} onClick={() => setMobileOpen(false)}><item.icon/><span>{item.label}</span></Link>)}</nav><div className="sidebar-bottom"><div className="workspace"><div className="workspace-icon"><Box size={17}/></div><div><strong>{data.settings.name}</strong><small>Seu espaço de trabalho</small></div><ChevronRight size={13} className="text-muted-foreground"/></div><div className="sidebar-footer"><ShieldCheck size={12}/> Gestão simples. Mais possibilidades.</div></div></aside><div className="main-shell"><header className="topbar"><div className="flex items-center gap-4"><Button variant="ghost" size="icon" aria-label="Recolher ou abrir menu" title="Recolher ou abrir menu" onClick={() => { if (window.innerWidth <= 800) setMobileOpen(!mobileOpen); else setCollapsed(!collapsed); }}>{mobileOpen ? <Menu/> : collapsed ? <PanelLeftOpen/> : <PanelLeftClose/>}</Button><span className="topbar-title">{title}</span></div><div className="topbar-right"><Button asChild variant="ghost" size="icon" title="Alertas de estoque" aria-label="Alertas de estoque"><Link to="/estoque"><Bell/></Link></Button><div className="topbar-divider"/><DropdownMenu><DropdownMenuTrigger asChild><Button variant="ghost" className="h-auto px-0 hover:bg-transparent"><div className="user"><div className="avatar">PU</div><div className="user-details text-left"><span className="text-xs font-semibold">Equipe Print Up</span><small>Administrador</small></div><ChevronDown size={13}/></div></Button></DropdownMenuTrigger><DropdownMenuContent align="end"><DropdownMenuItem asChild><Link to="/configuracoes"><Settings size={14}/> Configurações da loja</Link></DropdownMenuItem></DropdownMenuContent></DropdownMenu></div></header><main className="content">{error && <section className="stock-alert" role="alert"><TriangleAlert className="alert-symbol"/><div className="alert-body"><h3>Não foi possível carregar os dados</h3><p>{error}</p></div><Button variant="outline" size="sm" onClick={reload}>Tentar novamente</Button></section>}{children}<footer className="footer"><span>© 2026 Print Up Manager. Feito para criar mais.</span><span className="status"><span className="dot" style={error ? { background: 'var(--destructive)' } : undefined}/> {error ? 'Sem conexão com o servidor' : loading ? 'Carregando dados...' : 'Conectado ao servidor'}</span></footer></main></div></div>;
+ }
+diff --git a/src/components/manager/store.test.tsx b/src/components/manager/store.test.tsx
+new file mode 100644
+index 0000000..e445f27
+--- /dev/null
++++ b/src/components/manager/store.test.tsx
+@@ -0,0 +1,104 @@
++import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
++import { act, renderHook, waitFor } from '@testing-library/react';
++import type { ReactNode } from 'react';
++import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
++import { fakeServer } from '@/test/fake-api';
++import { ManagerProvider, useManager } from './store';
++
++const wrapper = ({ children }: { children: ReactNode }) => (
++  <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
++    <ManagerProvider>{children}</ManagerProvider>
++  </QueryClientProvider>
++);
++const setup = async () => {
++  const hook = renderHook(() => useManager(), { wrapper });
++  await waitFor(() => expect(hook.result.current.loading).toBe(false));
++  return hook;
++};
++
++let server: ReturnType<typeof fakeServer>;
++beforeEach(() => { server = fakeServer(); });
++afterEach(() => vi.unstubAllGlobals());
++
++describe('store ligado à API', () => {
++  it('começa vazio, carrega os dados da API e expõe o mesmo formato de antes', async () => {
++    const hook = renderHook(() => useManager(), { wrapper });
++    expect(hook.result.current.loading).toBe(true);
++    expect(hook.result.current.data.filaments).toEqual([]);
++    await waitFor(() => expect(hook.result.current.loading).toBe(false));
++    expect(hook.result.current.data.filaments).toHaveLength(1);
++    expect(hook.result.current.error).toBeNull();
++  });
++
++  it('o período inicial é o mês atual (não mais um mês fixo de demonstração)', async () => {
++    const { result } = await setup();
++    const now = new Date();
++    expect(result.current.period).toBe(`${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`);
++  });
++
++  it('addSale grava e só resolve com a lista já recarregada; removeSale idem', async () => {
++    const { result } = await setup();
++    await act(() => result.current.actions.addSale({ product: 'Vaso', value: 89.9, date: '2026-11-26', payment: 'Pix', notes: '' }));
++    await waitFor(() => expect(result.current.data.sales.map((s) => s.product)).toEqual(['Vaso']));
++    expect(server.calls).toContain('POST /api/sales');
++
++    await act(() => result.current.actions.removeSale(result.current.data.sales[0]!.id));
++    await waitFor(() => expect(result.current.data.sales).toEqual([]));
++  });
++
++  it('rejeita com a mensagem da API e não altera os dados (consumo acima do estoque)', async () => {
++    const { result } = await setup();
++    let message = '';
++    await act(async () => {
++      await result.current.actions.addMovement({ filamentId: 'f1', type: 'consume', quantity: 5000, date: '2026-11-27', notes: '' }).catch((e: Error) => { message = e.message; });
++    });
++    expect(message).toBe('O consumo não pode exceder o estoque disponível.');
++    expect(result.current.data.filaments[0]!.weight).toBe(1000);
++
++    await act(() => result.current.actions.addMovement({ filamentId: 'f1', type: 'consume', quantity: 250, date: '2026-11-27', notes: 'Vaso' }));
++    await waitFor(() => expect(result.current.data.filaments[0]!.weight).toBe(750));
++  });
++
++  it('configurações: o tema muda na hora (antes da resposta da API) e depois é confirmado', async () => {
++    const { result } = await setup();
++    let release!: () => void;
++    server.gate = new Promise<void>((resolve) => { release = resolve; });
++
++    let pending!: Promise<void>;
++    act(() => { pending = result.current.actions.saveSettings({ theme: 'light' }); });
++    await waitFor(() => expect(result.current.data.settings.theme).toBe('light'));
++    expect(server.settings.theme).toBe('dark'); // a API ainda não respondeu
++
++    release();
++    await act(() => pending);
++    expect(server.settings.theme).toBe('light');
++    await waitFor(() => expect(result.current.data.settings.theme).toBe('light'));
++  });
++
++  it('configurações: se a API recusar, desfaz a mudança otimista e propaga a mensagem', async () => {
++    const { result } = await setup();
++    let release!: () => void;
++    server.gate = new Promise<void>((resolve) => { release = resolve; });
++    server.rejectSettings = true;
++
++    let outcome!: Promise<string>;
++    act(() => { outcome = result.current.actions.saveSettings({ theme: 'light' }).then(() => 'ok', (e: Error) => e.message); });
++    await waitFor(() => expect(result.current.data.settings.theme).toBe('light')); // mudou na hora...
++
++    release();
++    await act(async () => { expect(await outcome).toBe('E-mail inválido.'); });
++    await waitFor(() => expect(result.current.data.settings.theme).toBe('dark')); // ...e voltou
++  });
++
++  it('servidor fora do ar na primeira carga => error preenchido; reload() recupera quando volta', async () => {
++    server.down = true;
++    const hook = renderHook(() => useManager(), { wrapper });
++    await waitFor(() => expect(hook.result.current.error).toContain('conectar ao servidor'));
++    expect(hook.result.current.data.sales).toEqual([]);
++
++    server.down = false;
++    act(() => hook.result.current.reload());
++    await waitFor(() => expect(hook.result.current.error).toBeNull());
++    expect(hook.result.current.data.filaments).toHaveLength(1);
++  });
++});
+diff --git a/src/components/manager/store.tsx b/src/components/manager/store.tsx
+index bedb138..24e8601 100644
+--- a/src/components/manager/store.tsx
++++ b/src/components/manager/store.tsx
+@@ -1,12 +1,75 @@
+-import { createContext, useContext, useState, type ReactNode } from 'react';
+-import { managerService } from '@/lib/manager/service';
++import { createContext, useContext, useMemo, useState, type ReactNode } from 'react';
++import { useQuery, useQueryClient } from '@tanstack/react-query';
++import { api, type NewFilament, type NewMovement, type NewSale, type NewTransaction, type SettingsPatch } from '@/lib/manager/api';
+ import { type ManagerData } from '@/lib/manager/domain';
+-interface Store { data: ManagerData; update: (fn: (data: ManagerData) => ManagerData) => void; period: string; setPeriod: (period: string) => void }
++
++const queryKey = ['manager'] as const;
++const emptyData: ManagerData = { sales: [], transactions: [], filaments: [], movements: [], settings: { name: 'Print Up', email: '', phone: '', city: '', theme: 'dark', alerts: true } };
++
++/** Operações que gravam na API e, ao terminar, recarregam os dados. Rejeitam com `ApiError` (mensagem em português). */
++interface Actions {
++  addSale: (input: NewSale) => Promise<void>;
++  removeSale: (id: string) => Promise<void>;
++  addTransaction: (input: NewTransaction) => Promise<void>;
++  removeTransaction: (id: string) => Promise<void>;
++  addFilament: (input: NewFilament) => Promise<void>;
++  addMovement: (input: NewMovement) => Promise<void>;
++  saveSettings: (patch: SettingsPatch) => Promise<void>;
++}
++interface Store {
++  data: ManagerData;
++  /** Primeira carga em andamento. */
++  loading: boolean;
++  /** Mensagem de erro quando os dados não puderam ser carregados. */
++  error: string | null;
++  reload: () => void;
++  actions: Actions;
++  period: string;
++  setPeriod: (period: string) => void;
++}
+ const Context = createContext<Store | null>(null);
++const currentPeriod = () => { const now = new Date(); return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`; };
++
+ export function ManagerProvider({ children }: { children: ReactNode }) {
+-  const [data, setData] = useState(managerService.load);
+-  const [period, setPeriod] = useState('2026-11');
+-  const update = (fn: (data: ManagerData) => ManagerData) => setData(previous => fn(previous));
+-  return <Context.Provider value={{ data, update, period, setPeriod }}>{children}</Context.Provider>;
++  const client = useQueryClient();
++  const query = useQuery({ queryKey, queryFn: api.load });
++  const [period, setPeriod] = useState(currentPeriod);
++
++  const actions = useMemo<Actions>(() => {
++    // Grava e só então recarrega do servidor (a fonte da verdade): assim efeitos colaterais, como excluir uma venda que tinha lançamento financeiro vinculado, também aparecem certos.
++    const write = async (call: () => Promise<unknown>) => { await call(); await client.invalidateQueries({ queryKey }); };
++    return {
++      addSale: (input) => write(() => api.createSale(input)),
++      removeSale: (id) => write(() => api.deleteSale(id)),
++      addTransaction: (input) => write(() => api.createTransaction(input)),
++      removeTransaction: (id) => write(() => api.deleteTransaction(id)),
++      addFilament: (input) => write(() => api.createFilament(input)),
++      addMovement: (input) => write(() => api.createMovement(input)),
++      // Tema e alertas são trocados com um clique: atualiza a tela na hora e desfaz se a API recusar.
++      saveSettings: async (patch) => {
++        await client.cancelQueries({ queryKey });
++        const previous = client.getQueryData<ManagerData>(queryKey);
++        if (previous) client.setQueryData<ManagerData>(queryKey, { ...previous, settings: { ...previous.settings, ...patch } });
++        try {
++          const settings = await api.updateSettings(patch);
++          client.setQueryData<ManagerData>(queryKey, (current) => (current ? { ...current, settings } : current));
++        } catch (error) {
++          if (previous) client.setQueryData<ManagerData>(queryKey, previous);
++          throw error;
++        }
++      },
++    };
++  }, [client]);
++
++  const value: Store = {
++    data: query.data ?? emptyData,
++    loading: query.isPending,
++    error: query.isError && !query.data ? query.error.message : null,
++    reload: () => { void query.refetch(); },
++    actions,
++    period,
++    setPeriod,
++  };
++  return <Context.Provider value={value}>{children}</Context.Provider>;
+ }
+ export function useManager() { const context = useContext(Context); if (!context) throw new Error('ManagerProvider required'); return context; }
+diff --git a/src/env.d.ts b/src/env.d.ts
+new file mode 100644
+index 0000000..2bec807
+--- /dev/null
++++ b/src/env.d.ts
+@@ -0,0 +1,4 @@
++interface ImportMetaEnv {
++  /** URL base da Print Up API, ex.: https://api.suaLoja.com.br (padrão: http://localhost:3333). */
++  readonly VITE_API_URL?: string;
++}
+diff --git a/src/lib/manager/api.test.ts b/src/lib/manager/api.test.ts
+new file mode 100644
+index 0000000..6630696
+--- /dev/null
++++ b/src/lib/manager/api.test.ts
+@@ -0,0 +1,69 @@
++import { afterEach, describe, expect, it, vi } from 'vitest';
++import { api, ApiError } from './api';
++
++const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
++const mockFetch = (impl: (url: string, init?: RequestInit) => Response | Promise<Response>) => {
++  const fn = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => impl(String(input), init));
++  vi.stubGlobal('fetch', fn);
++  return fn;
++};
++afterEach(() => vi.unstubAllGlobals());
++
++describe('cliente da API', () => {
++  it('load() busca os cinco recursos e monta o mesmo formato do ManagerData', async () => {
++    const settings = { name: 'Loja', email: '', phone: '', city: '', theme: 'light', alerts: false };
++    const fetchMock = mockFetch((url) => {
++      if (url.endsWith('/api/sales')) return json([{ id: 's1' }]);
++      if (url.endsWith('/api/transactions')) return json([{ id: 't1' }]);
++      if (url.endsWith('/api/filaments')) return json([{ id: 'f1' }]);
++      if (url.includes('/api/stock-movements')) return json([{ id: 'm1' }]);
++      if (url.endsWith('/api/settings')) return json(settings);
++      return json({ message: 'rota inesperada' }, 404);
++    });
++
++    const data = await api.load();
++
++    expect(data).toEqual({ sales: [{ id: 's1' }], transactions: [{ id: 't1' }], filaments: [{ id: 'f1' }], movements: [{ id: 'm1' }], settings });
++    expect(fetchMock).toHaveBeenCalledTimes(5);
++    expect(fetchMock.mock.calls.every(([url]) => String(url).startsWith('http://localhost:3333/api/'))).toBe(true);
++  });
++
++  it('envia JSON nos POSTs e não manda Content-Type nos GETs (evita preflight de CORS)', async () => {
++    const fetchMock = mockFetch(() => json({ id: 'x' }, 201));
++    await api.createMovement({ filamentId: 'f1', type: 'consume', quantity: 250, date: '2026-11-27', notes: 'Vaso' });
++    const [url, init] = fetchMock.mock.calls[0]!;
++    expect(String(url)).toBe('http://localhost:3333/api/stock-movements');
++    expect(init?.method).toBe('POST');
++    expect(init?.headers).toEqual({ 'Content-Type': 'application/json' });
++    expect(JSON.parse(String(init?.body))).toEqual({ filamentId: 'f1', type: 'consume', quantity: 250, date: '2026-11-27', notes: 'Vaso' });
++
++    mockFetch(() => json([]));
++    const getMock = mockFetch(() => json([]));
++    await api.load().catch(() => undefined);
++    expect(getMock.mock.calls[0]?.[1]).toEqual({ method: 'GET' });
++  });
++
++  it('repassa a mensagem em português da API como ApiError, com o status', async () => {
++    mockFetch(() => json({ message: 'O consumo não pode exceder o estoque disponível.' }, 422));
++    const error = await api.createMovement({ filamentId: 'f1', type: 'consume', quantity: 9999, date: '2026-11-27', notes: '' }).catch((e: unknown) => e);
++    expect(error).toBeInstanceOf(ApiError);
++    expect((error as ApiError).message).toBe('O consumo não pode exceder o estoque disponível.');
++    expect((error as ApiError).status).toBe(422);
++  });
++
++  it('usa mensagem genérica quando a resposta de erro não é JSON', async () => {
++    mockFetch(() => new Response('<html>Bad gateway</html>', { status: 502 }));
++    await expect(api.deleteSale('abc')).rejects.toMatchObject({ message: 'Não foi possível concluir a operação.', status: 502 });
++  });
++
++  it('servidor fora do ar => ApiError status 0 com mensagem de conexão', async () => {
++    mockFetch(() => { throw new TypeError('fetch failed'); });
++    await expect(api.load()).rejects.toMatchObject({ status: 0, message: expect.stringContaining('conectar ao servidor') });
++  });
++
++  it('204 resolve como undefined e o id é codificado na URL', async () => {
++    const fetchMock = mockFetch(() => new Response(null, { status: 204 }));
++    await expect(api.deleteTransaction('a/b')).resolves.toBeUndefined();
++    expect(String(fetchMock.mock.calls[0]![0])).toBe('http://localhost:3333/api/transactions/a%2Fb');
++  });
++});
+diff --git a/src/lib/manager/api.ts b/src/lib/manager/api.ts
+new file mode 100644
+index 0000000..bf4c4e1
+--- /dev/null
++++ b/src/lib/manager/api.ts
+@@ -0,0 +1,59 @@
++import type { Filament, ManagerData, Sale, Settings, StockMovement, Transaction } from './domain';
++
++/** URL da Print Up API. Defina VITE_API_URL no ambiente (veja .env.example). */
++const BASE_URL = (import.meta.env.VITE_API_URL ?? 'http://localhost:3333').replace(/\/+$/, '');
++
++/** Erro com a mensagem em português vinda da API, pronta para exibir em toast ou formulário. */
++export class ApiError extends Error {
++  readonly status: number;
++  constructor(message: string, status: number) {
++    super(message);
++    this.name = 'ApiError';
++    this.status = status;
++  }
++}
++
++async function request<T>(method: 'GET' | 'POST' | 'PATCH' | 'DELETE', path: string, body?: unknown): Promise<T> {
++  let response: Response;
++  try {
++    response = await fetch(`${BASE_URL}${path}`, {
++      method,
++      // Só envia Content-Type quando há corpo: GET simples não dispara preflight de CORS.
++      ...(body !== undefined ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {}),
++    });
++  } catch {
++    throw new ApiError('Não foi possível conectar ao servidor. Verifique sua conexão e tente novamente.', 0);
++  }
++  if (!response.ok) {
++    const payload = (await response.json().catch(() => null)) as { message?: string } | null;
++    throw new ApiError(payload?.message ?? 'Não foi possível concluir a operação.', response.status);
++  }
++  return (response.status === 204 ? undefined : await response.json()) as T;
++}
++
++export type NewSale = Pick<Sale, 'product' | 'value' | 'date' | 'payment' | 'notes'> & { createFinancialEntry?: boolean };
++export type NewTransaction = Omit<Transaction, 'id' | 'saleId'>;
++export type NewFilament = Omit<Filament, 'id'>;
++export type NewMovement = Pick<StockMovement, 'filamentId' | 'type' | 'quantity' | 'date' | 'notes'> & { cost?: number; registerExpense?: boolean };
++export type SettingsPatch = Partial<Settings>;
++
++export const api = {
++  /** Carrega tudo o que as telas precisam, no mesmo formato do antigo createDemoData(). */
++  async load(): Promise<ManagerData> {
++    const [sales, transactions, filaments, movements, settings] = await Promise.all([
++      request<Sale[]>('GET', '/api/sales'),
++      request<Transaction[]>('GET', '/api/transactions'),
++      request<Filament[]>('GET', '/api/filaments'),
++      request<StockMovement[]>('GET', '/api/stock-movements?limit=1000'),
++      request<Settings>('GET', '/api/settings'),
++    ]);
++    return { sales, transactions, filaments, movements, settings };
++  },
++  createSale: (input: NewSale) => request<Sale>('POST', '/api/sales', input),
++  deleteSale: (id: string) => request<void>('DELETE', `/api/sales/${encodeURIComponent(id)}`),
++  createTransaction: (input: NewTransaction) => request<Transaction>('POST', '/api/transactions', input),
++  deleteTransaction: (id: string) => request<void>('DELETE', `/api/transactions/${encodeURIComponent(id)}`),
++  createFilament: (input: NewFilament) => request<Filament>('POST', '/api/filaments', input),
++  createMovement: (input: NewMovement) => request<StockMovement>('POST', '/api/stock-movements', input),
++  updateSettings: (patch: SettingsPatch) => request<Settings>('PATCH', '/api/settings', patch),
++};
+diff --git a/src/test/fake-api.ts b/src/test/fake-api.ts
+new file mode 100644
+index 0000000..b47ee4f
+--- /dev/null
++++ b/src/test/fake-api.ts
+@@ -0,0 +1,44 @@
++import { vi } from 'vitest';
++import type { Filament, Sale, Settings } from '@/lib/manager/domain';
++
++/** API falsa em memória, no mesmo contrato do backend (inclui o 422 do estoque). */
++export function fakeServer() {
++  const state = {
++    sales: [] as Sale[],
++    filaments: [{ id: 'f1', name: 'PLA Preto', brand: 'Voolt3D', material: 'PLA', color: 'Preto', weight: 1000, minimum: 300, cost: 89.9 }] as Filament[],
++    settings: { name: 'Print Up', email: '', phone: '', city: '', theme: 'dark', alerts: true } as Settings,
++    down: false,
++    rejectSettings: false,
++    gate: null as Promise<void> | null,
++    calls: [] as string[],
++  };
++  const reply = (body: unknown, status = 200) => new Response(status === 204 ? null : JSON.stringify(body), { status });
++  vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
++    const { pathname } = new URL(String(input));
++    const method = init?.method ?? 'GET';
++    state.calls.push(`${method} ${pathname}`);
++    if (state.down) throw new TypeError('fetch failed');
++    const body = init?.body ? JSON.parse(String(init.body)) : undefined;
++    if (method === 'GET' && pathname === '/api/sales') return reply(state.sales);
++    if (method === 'GET' && pathname === '/api/transactions') return reply([]);
++    if (method === 'GET' && pathname === '/api/filaments') return reply(state.filaments);
++    if (method === 'GET' && pathname === '/api/stock-movements') return reply([]);
++    if (method === 'GET' && pathname === '/api/settings') return reply(state.settings);
++    if (method === 'POST' && pathname === '/api/sales') { const sale = { id: `s${state.sales.length + 1}`, ...body }; state.sales.unshift(sale); return reply(sale, 201); }
++    if (method === 'DELETE' && pathname.startsWith('/api/sales/')) { state.sales = state.sales.filter((s) => s.id !== pathname.split('/').pop()); return reply(null, 204); }
++    if (method === 'POST' && pathname === '/api/stock-movements') {
++      const filament = state.filaments.find((f) => f.id === body.filamentId)!;
++      if (body.type === 'consume' && body.quantity > filament.weight) return reply({ message: 'O consumo não pode exceder o estoque disponível.' }, 422);
++      filament.weight -= body.quantity;
++      return reply({ id: 'm1', ...body }, 201);
++    }
++    if (method === 'PATCH' && pathname === '/api/settings') {
++      if (state.gate) await state.gate;
++      if (state.rejectSettings) return reply({ message: 'E-mail inválido.' }, 400);
++      state.settings = { ...state.settings, ...body };
++      return reply(state.settings);
++    }
++    return reply({ message: 'não encontrado' }, 404);
++  });
++  return state;
++}
+diff --git a/src/test/setup.ts b/src/test/setup.ts
+index e61962d..8ca5bf2 100644
+--- a/src/test/setup.ts
++++ b/src/test/setup.ts
+@@ -18,3 +18,10 @@ Object.defineProperty(window, "matchMedia", {
+     dispatchEvent: () => {},
+   }),
+ });
++
++// jsdom não implementa ResizeObserver, usado pelo Switch/Select do Radix.
++globalThis.ResizeObserver ??= class {
++  observe() {}
++  unobserve() {}
++  disconnect() {}
++} as unknown as typeof ResizeObserver;
+-- 
+2.43.0
+

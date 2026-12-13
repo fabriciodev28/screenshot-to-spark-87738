@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { Dialog, DialogContent, DialogTitle, DialogDescription } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
-import { payments, expenseCategories, stockWeight, type Payment, type StockMovement } from '@/lib/manager/domain';
+import { payments, expenseCategories, type Payment, type StockMovement } from '@/lib/manager/domain';
 import { useManager } from './store';
 import { toast } from 'sonner';
 export type FormKind = 'transaction' | 'sale' | 'filament' | 'purchase' | 'consume' | 'adjust';
@@ -10,37 +10,35 @@ export function EntryDialog({ kind, close, filamentId }: { kind: FormKind | null
   return <Dialog open={kind !== null} onOpenChange={open => { if (!open) close(); }}><DialogContent>{kind && <EntryForm key={`${kind}-${filamentId ?? ''}`} kind={kind} close={close} {...(filamentId ? { filamentId } : {})} />}</DialogContent></Dialog>;
 }
 function EntryForm({ kind, close, filamentId }: { kind: FormKind; close: () => void; filamentId?: string }) {
-  const { data, update, period } = useManager();
+  const { data, actions, period } = useManager();
   const [type, setType] = useState('expense');
-  const [error, setError] = useState('');
+  const [error, setError] = useState(''); const [saving, setSaving] = useState(false);
   const stock = ['purchase', 'consume', 'adjust'].includes(kind);
   const field = (label: string, name: string, inputType = 'text', options?: string[], full = false, defaultValue = '') => <label className={`form-field ${full ? 'full' : ''}`} key={name}>{label}{options ? <select className="field-input" name={name} defaultValue={defaultValue || options[0]}>{options.map(o => <option key={o}>{o}</option>)}</select> : inputType === 'textarea' ? <textarea className="field-input" name={name} required={kind === 'adjust'} /> : <input className="field-input" name={name} type={inputType} defaultValue={defaultValue} required={name !== 'notes'} {...(inputType === 'number' ? { min: kind === 'adjust' || name === 'minimum' || name === 'weight' ? 0 : 0.01, step: '0.01' } : {})} />}</label>;
-  function submit(e: FormEvent<HTMLFormElement>) {
-    e.preventDefault(); setError(''); const f = new FormData(e.currentTarget);
+  async function submit(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault(); if (saving) return; setError(''); const f = new FormData(e.currentTarget);
     const str = (key: string) => String(f.get(key) ?? '').trim();
     const num = (key: string) => Number(f.get(key));
-    const id = crypto.randomUUID();
     const date = str('date');
     const payment = str('payment') as Payment;
     const notes = str('notes');
+    setSaving(true);
     try {
       if (stock) {
-        const selected = data.filaments.find(item => item.id === str('filamentId'));
-        if (!selected) throw new Error('Selecione um filamento.');
-        const moveType = kind as StockMovement['type'];
-        const quantity = num('quantity');
-        const next = stockWeight(selected.weight, moveType, quantity, notes);
-        const cost = kind === 'purchase' ? num('value') : 0;
-        update(d => ({ ...d, filaments: d.filaments.map(item => item.id === selected.id ? { ...item, weight: next } : item), movements: [{ id, filamentId: selected.id, type: moveType, quantity, notes, date, cost, previousWeight: selected.weight, resultingWeight: next }, ...d.movements] }));
+        const filamentId = str('filamentId');
+        if (!filamentId) throw new Error('Selecione um filamento.');
+        // As regras de estoque (consumo acima do saldo, ajuste sem justificativa...) são validadas pela API, que devolve a mensagem.
+        await actions.addMovement({ filamentId, type: kind as StockMovement['type'], quantity: num('quantity'), date, notes, ...(kind === 'purchase' ? { cost: num('value') } : {}) });
       } else if (kind === 'sale') {
-        update(d => ({ ...d, sales: [{ id, product: str('product'), value: num('value'), date, payment, notes }, ...d.sales] }));
+        await actions.addSale({ product: str('product'), value: num('value'), date, payment, notes });
       } else if (kind === 'transaction') {
-        update(d => ({ ...d, transactions: [{ id, description: str('description'), value: num('value'), category: str('category'), type: type as 'income' | 'expense', date, payment, notes }, ...d.transactions] }));
+        await actions.addTransaction({ description: str('description'), value: num('value'), category: str('category'), type: type as 'income' | 'expense', date, payment, notes });
       } else {
-        update(d => ({ ...d, filaments: [...d.filaments, { id, name: str('name'), brand: str('brand'), material: str('material'), color: str('color'), weight: num('weight'), minimum: num('minimum'), cost: num('cost') }] }));
+        await actions.addFilament({ name: str('name'), brand: str('brand'), material: str('material'), color: str('color'), weight: num('weight'), minimum: num('minimum'), cost: num('cost') });
       }
       toast.success('Registro salvo com sucesso.'); close();
     } catch (err) { setError(err instanceof Error ? err.message : 'Não foi possível salvar.'); }
+    finally { setSaving(false); }
   }
   return <><DialogTitle>{titles[kind]}</DialogTitle><DialogDescription>Preencha os dados do registro.</DialogDescription><form onSubmit={submit}><div className="form-grid">
     {kind === 'transaction' && <><label className="form-field full">Tipo<select className="field-input" value={type} onChange={e => setType(e.target.value)}><option value="expense">Despesa</option><option value="income">Entrada</option></select></label>{field('Descrição', 'description', 'text', undefined, true)}{field('Categoria', 'category', 'text', type === 'expense' ? expenseCategories : ['Vendas', 'Outros recebimentos'])}</>}
@@ -48,5 +46,5 @@ function EntryForm({ kind, close, filamentId }: { kind: FormKind; close: () => v
     {(kind === 'sale' || kind === 'transaction') && <>{field('Valor (R$)', 'value', 'number')}{field('Data', 'date', 'date', undefined, false, `${period}-27`)}{field('Forma de pagamento', 'payment', 'text', payments)}{field('Observações', 'notes', 'textarea', undefined, true)}</>}
     {kind === 'filament' && <>{field('Nome', 'name')}{field('Marca', 'brand')}{field('Material', 'material', 'text', ['PLA', 'PLA+', 'PETG', 'ABS', 'TPU', 'Resina', 'Outros'])}{field('Cor', 'color')}{field('Peso atual (g)', 'weight', 'number')}{field('Peso mínimo para alerta (g)', 'minimum', 'number', undefined, false, '300')}{field('Custo por quilograma (R$)', 'cost', 'number')}</>}
     {stock && <><label className="form-field full">Filamento<select className="field-input" name="filamentId" defaultValue={filamentId || data.filaments[0]?.id}>{data.filaments.map(item => <option key={item.id} value={item.id}>{item.name} · {item.weight} g</option>)}</select></label>{field(kind === 'adjust' ? 'Novo peso disponível (g)' : 'Quantidade (g)', 'quantity', 'number')}{kind === 'purchase' && field('Valor total pago (R$)', 'value', 'number')}{field('Data', 'date', 'date', undefined, false, `${period}-27`)}{field(kind === 'adjust' ? 'Justificativa' : kind === 'consume' ? 'Descrição da utilização' : 'Observações', 'notes', 'textarea', undefined, true)}</>}
-  </div>{error && <p role="alert" className="form-error">{error}</p>}<div className="form-actions"><Button variant="outline" type="button" onClick={close}>Cancelar</Button><Button type="submit">Salvar registro</Button></div></form></>;
+  </div>{error && <p role="alert" className="form-error">{error}</p>}<div className="form-actions"><Button variant="outline" type="button" onClick={close}>Cancelar</Button><Button type="submit" disabled={saving}>{saving ? 'Salvando...' : 'Salvar registro'}</Button></div></form></>;
 }
