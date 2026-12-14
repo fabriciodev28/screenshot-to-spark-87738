@@ -30,9 +30,6 @@ use the editor.
 <!-- LOVABLE:END -->
 
 ## Application architecture
-- Keep server data in TanStack Query behind the typed REST adapter, and keep only period selection in React context; this makes the API authoritative across pages.
+- Keep demo state in a shared React provider backed by a typed in-memory service; this makes cross-page updates consistent and allows replacing the service with a REST adapter.
 - Keep financial and inventory calculations in pure domain functions with tests; this prevents UI-specific calculations from drifting.
 - Use top-level TanStack content routes within the root application shell; this preserves direct links and shared navigation.
-
-- Keep external REST reads browser-only with client-side loader cache priming and retryable page boundaries; this avoids SSR relative-URL failures and unavailable session cookies.
-- Invalidate all manager queries after successful REST mutations; this refreshes filtered lists, settings, stock history and dependent aggregates together.
