@@ -2,7 +2,7 @@ export type Payment = 'Pix' | 'Dinheiro' | 'Crédito' | 'Débito' | 'Transferên
 export const payments: Payment[] = ['Pix', 'Dinheiro', 'Crédito', 'Débito', 'Transferência', 'Outros'];
 export const expenseCategories = ['Filamentos', 'Energia elétrica', 'Embalagens', 'Manutenção', 'Equipamentos', 'Ferramentas', 'Outros'];
 export interface Sale { id: string; product: string; value: number; date: string; payment: Payment; notes: string; financialEntryId?: string }
-export interface Transaction { id: string; description: string; value: number; category: string; type: 'income' | 'expense'; date: string; payment: Payment; notes: string; saleId?: string }
+export interface Transaction { id: string; description: string; value: number; category: string; type: 'income' | 'expense'; date: string; payment: Payment; notes: string; saleId?: string; installmentPurchaseId?: string; installmentNumber?: number; installmentCount?: number }
 export interface Filament { id: string; name: string; brand: string; material: string; color: string; weight: number; minimum: number; cost: number }
 export interface StockMovement { id: string; filamentId: string; type: 'purchase' | 'consume' | 'adjust'; quantity: number; date: string; notes: string; cost: number; previousWeight: number; resultingWeight: number }
 export interface Settings { name: string; email: string; phone: string; city: string; theme: 'dark' | 'light'; alerts: boolean }

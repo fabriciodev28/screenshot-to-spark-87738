@@ -56,6 +56,22 @@ describe('cliente da API', () => {
     await expect(api.deleteSale('abc')).rejects.toMatchObject({ message: 'Não foi possível concluir a operação.', status: 502 });
   });
 
+  it('compra parcelada: POST com o corpo completo e DELETE da compra inteira', async () => {
+    const fetchMock = mockFetch(() => json({}, 201));
+    const input = { description: 'Notebook', category: 'Equipamentos', totalValue: 1000, installments: 6, purchaseDate: '2026-11-26', firstMonth: '2026-12', notes: '' };
+    await api.createInstallmentPurchase(input);
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(String(url)).toBe('http://localhost:3333/api/installment-purchases');
+    expect(init?.method).toBe('POST');
+    expect(JSON.parse(String(init?.body))).toEqual(input);
+
+    mockFetch(() => new Response(null, { status: 204 }));
+    const del = mockFetch(() => new Response(null, { status: 204 }));
+    await api.deleteInstallmentPurchase('abc');
+    expect(del.mock.calls[0]![1]?.method).toBe('DELETE');
+    expect(String(del.mock.calls[0]![0])).toBe('http://localhost:3333/api/installment-purchases/abc');
+  });
+
   it('servidor fora do ar => ApiError status 0 com mensagem de conexão', async () => {
     mockFetch(() => { throw new TypeError('fetch failed'); });
     await expect(api.load()).rejects.toMatchObject({ status: 0, message: expect.stringContaining('conectar ao servidor') });

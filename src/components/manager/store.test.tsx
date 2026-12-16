@@ -59,6 +59,19 @@ describe('store ligado à API', () => {
     await waitFor(() => expect(result.current.data.filaments[0]!.weight).toBe(750));
   });
 
+  it('compra parcelada: grava, recarrega as parcelas; excluir a compra remove todas', async () => {
+    const { result } = await setup();
+    await act(() => result.current.actions.addInstallmentPurchase({ description: 'Notebook', category: 'Equipamentos', totalValue: 100, installments: 3, purchaseDate: '2026-11-26', firstMonth: '2026-12', notes: '' }));
+    await waitFor(() => expect(result.current.data.transactions).toHaveLength(3));
+    expect(result.current.data.transactions.map((t) => [t.description, t.value, t.date])).toEqual([
+      ['Notebook (1/3)', 33.34, '2026-12-26'], ['Notebook (2/3)', 33.33, '2027-01-26'], ['Notebook (3/3)', 33.33, '2027-02-26'],
+    ]);
+    expect(result.current.data.transactions.every((t) => t.installmentPurchaseId === 'p1' && t.installmentCount === 3)).toBe(true);
+
+    await act(() => result.current.actions.removeInstallmentPurchase('p1'));
+    await waitFor(() => expect(result.current.data.transactions).toEqual([]));
+  });
+
   it('configurações: o tema muda na hora (antes da resposta da API) e depois é confirmado', async () => {
     const { result } = await setup();
     let release!: () => void;

@@ -1,6 +1,6 @@
 import { createContext, useContext, useMemo, useState, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { api, type NewFilament, type NewMovement, type NewSale, type NewTransaction, type SettingsPatch } from '@/lib/manager/api';
+import { api, type NewFilament, type NewInstallmentPurchase, type NewMovement, type NewSale, type NewTransaction, type SettingsPatch } from '@/lib/manager/api';
 import { type ManagerData } from '@/lib/manager/domain';
 
 const queryKey = ['manager'] as const;
@@ -12,6 +12,9 @@ interface Actions {
   removeSale: (id: string) => Promise<void>;
   addTransaction: (input: NewTransaction) => Promise<void>;
   removeTransaction: (id: string) => Promise<void>;
+  addInstallmentPurchase: (input: NewInstallmentPurchase) => Promise<void>;
+  /** Remove a compra parcelada e todas as suas parcelas. */
+  removeInstallmentPurchase: (id: string) => Promise<void>;
   addFilament: (input: NewFilament) => Promise<void>;
   addMovement: (input: NewMovement) => Promise<void>;
   saveSettings: (patch: SettingsPatch) => Promise<void>;
@@ -43,6 +46,8 @@ export function ManagerProvider({ children }: { children: ReactNode }) {
       removeSale: (id) => write(() => api.deleteSale(id)),
       addTransaction: (input) => write(() => api.createTransaction(input)),
       removeTransaction: (id) => write(() => api.deleteTransaction(id)),
+      addInstallmentPurchase: (input) => write(() => api.createInstallmentPurchase(input)),
+      removeInstallmentPurchase: (id) => write(() => api.deleteInstallmentPurchase(id)),
       addFilament: (input) => write(() => api.createFilament(input)),
       addMovement: (input) => write(() => api.createMovement(input)),
       // Tema e alertas são trocados com um clique: atualiza a tela na hora e desfaz se a API recusar.

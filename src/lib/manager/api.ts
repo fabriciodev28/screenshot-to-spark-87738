@@ -36,6 +36,8 @@ export type NewTransaction = Omit<Transaction, 'id' | 'saleId'>;
 export type NewFilament = Omit<Filament, 'id'>;
 export type NewMovement = Pick<StockMovement, 'filamentId' | 'type' | 'quantity' | 'date' | 'notes'> & { cost?: number; registerExpense?: boolean };
 export type SettingsPatch = Partial<Settings>;
+/** Compra no crédito parcelada: a API cria uma despesa por parcela, cada uma no seu mês. */
+export interface NewInstallmentPurchase { description: string; category: string; totalValue: number; installments: number; purchaseDate: string; firstMonth: string; notes: string }
 
 export const api = {
   /** Carrega tudo o que as telas precisam, no mesmo formato do antigo createDemoData(). */
@@ -53,6 +55,8 @@ export const api = {
   deleteSale: (id: string) => request<void>('DELETE', `/api/sales/${encodeURIComponent(id)}`),
   createTransaction: (input: NewTransaction) => request<Transaction>('POST', '/api/transactions', input),
   deleteTransaction: (id: string) => request<void>('DELETE', `/api/transactions/${encodeURIComponent(id)}`),
+  createInstallmentPurchase: (input: NewInstallmentPurchase) => request<unknown>('POST', '/api/installment-purchases', input),
+  deleteInstallmentPurchase: (id: string) => request<void>('DELETE', `/api/installment-purchases/${encodeURIComponent(id)}`),
   createFilament: (input: NewFilament) => request<Filament>('POST', '/api/filaments', input),
   createMovement: (input: NewMovement) => request<StockMovement>('POST', '/api/stock-movements', input),
   updateSettings: (patch: SettingsPatch) => request<Settings>('PATCH', '/api/settings', patch),
