@@ -181,3 +181,34 @@ describe('Compra parcelada (Financeiro)', () => {
     await waitFor(() => expect(server.transactions).toEqual([]));
   });
 });
+
+describe('Estoque: cor do filamento no card', () => {
+  const filament = (id: string, name: string, color: string) => ({ id, name, brand: 'Marca', material: 'PLA', color, weight: 1000, minimum: 300, cost: 90 });
+  const cardOf = async (name: string) => (await screen.findByText(name)).closest('article')!;
+
+  it('cada card mostra a amostra da cor do seu filamento', async () => {
+    server.filaments.push(filament('f2', 'PLA Azul elétrico', 'Azul'), filament('f3', 'PETG Cristal', 'Transparente'));
+    app(<InventoryPage />);
+
+    const black = within(await cardOf('PLA Preto')).getByTitle('Cor: Preto');
+    expect(black).toHaveAttribute('data-known', 'true');
+    expect(black).toHaveStyle({ background: '#161616' });
+
+    const blueCard = await cardOf('PLA Azul elétrico');
+    expect(within(blueCard).getByTitle('Cor: Azul')).toHaveStyle({ background: '#2563eb' });
+    expect(within(blueCard).queryByTitle('Cor: Preto')).not.toBeInTheDocument(); // não vaza entre cards
+
+    expect(within(await cardOf('PETG Cristal')).getByTitle('Cor: Transparente')).toHaveAttribute('data-known', 'true');
+    expect(document.querySelectorAll('article [data-known]')).toHaveLength(3); // uma amostra por card
+  });
+
+  it('cor desconhecida vira amostra tracejada, sem inventar uma cor; o nome continua escrito no card', async () => {
+    server.filaments.push(filament('f2', 'Filamento Raro', 'Xyzzy'));
+    app(<InventoryPage />);
+    const card = await cardOf('Filamento Raro');
+    const swatch = within(card).getByTitle('Cor: Xyzzy (sem amostra)');
+    expect(swatch).toHaveAttribute('data-known', 'false');
+    expect(swatch.getAttribute('style')).toBeNull();
+    expect(within(card).getByText(/PLA · Xyzzy/)).toBeInTheDocument();
+  });
+});
